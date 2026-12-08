@@ -23,7 +23,7 @@ import uuid
 from .incidents import ProcessInstance
 from .jev import JevClient
 from .outbox import Outbox
-from .process_identity import WindowsProcessSession
+from .process_identity import ProcessIdentityError, WindowsProcessSession
 from .recovery import RecoveryEngine, RecoveryPlan
 
 
@@ -123,7 +123,7 @@ class LiveResponseCoordinator:
             "wfp_enforcement_verified": False, **extra,
         }, incident_id=item.incident_id)
 
-    def _review(self, item: ResponseResult, reason: str) -> ResponseResult:
+    def _review(self, item: ResponseResult, reason: str, **evidence: Any) -> ResponseResult:
         item.state = "REVIEW_REQUIRED"
         item.reason = reason
         if item.firewall_hold_retained:
@@ -133,8 +133,34 @@ class LiveResponseCoordinator:
                 # Never reinterpret an uncertain persistence result as safe to
                 # unlock. The outbox records the failed review action too.
                 self._log(item, "firewall_review_retention_unconfirmed")
-        self._log(item, "review_required", reason=reason, hold_retained=item.firewall_hold_retained)
+        self._log(item, "review_required", reason=reason, hold_retained=item.firewall_hold_retained, **evidence)
         return item
+
+    def _pre_jev_identity_review(self, item: ResponseResult) -> ResponseResult | None:
+        try:
+            with self.process_factory(item.process) as session:
+                if session.is_exited():
+                    return self._review(item, "process_exited_before_jev")
+        except ProcessIdentityError as error:
+            if error.stage == "OpenProcess" and error.winerror == 5:
+                try:
+                    check = getattr(self.driver, "verify_live_identity", None)
+                    verified = check is not None and check(item.process)
+                except (OSError, RuntimeError) as kernel_error:
+                    return self._review(item, "live_process_identity_unverified_before_jev",
+                                        identity_stage="CoreVerifyLiveIdentity",
+                                        winerror=getattr(kernel_error, "winerror", None))
+                if verified is True:
+                    self._log(item, "pre_jev_identity_verified", source="registered_core")
+                    return None
+                return self._review(item, "live_process_identity_unverified_before_jev",
+                                    identity_stage="CoreVerifyLiveIdentity", winerror=None)
+            return self._review(item, "live_process_identity_unverified_before_jev",
+                                identity_stage=error.stage, winerror=error.winerror)
+        except (OSError, RuntimeError, ValueError):
+            return self._review(item, "live_process_identity_unverified_before_jev")
+
+        return None
 
     def _release(self, item: ResponseResult, *, reason: str) -> ResponseResult:
         item.state = "RELEASE_REQUESTED"
@@ -347,12 +373,9 @@ class LiveResponseCoordinator:
         # An observed process-created event and its cached generation are not
         # sufficient kill authorization. Verify an actual live handle before
         # sending the candidate to the remote JEV service.
-        try:
-            with self.process_factory(process) as session:
-                if session.is_exited():
-                    return self._review(item, "process_exited_before_jev")
-        except (OSError, RuntimeError, ValueError):
-            return self._review(item, "live_process_identity_unverified_before_jev")
+        review = self._pre_jev_identity_review(item)
+        if review is not None:
+            return review
 
         item.state = "JEV_PENDING"
         self._log(item, "jev_requested", threshold_policy="uncalibrated_demo_only")
@@ -360,8 +383,21 @@ class LiveResponseCoordinator:
             return self._review(item, "jev_client_not_configured")
         try:
             verdict = self.jev.evaluate(jev_state)
-        except Exception:
-            return self._review(item, "jev_query_or_validation_failed")
+        except Exception as exc:
+            from .jev_bridge import BridgeDiagnosticError
+            from .jev import JevConfigurationError, JevResponseError, JevTransportError
+            evidence = {"error_type": type(exc).__name__}
+            if isinstance(exc, BridgeDiagnosticError):
+                evidence.update(failure_stage=exc.stage, bridge_category=exc.category, http_status=exc.status)
+            elif isinstance(exc, JevResponseError):
+                evidence["failure_stage"] = "verdict_validation"
+            elif isinstance(exc, JevConfigurationError):
+                evidence["failure_stage"] = "client_configuration"
+            elif isinstance(exc, JevTransportError):
+                evidence["failure_stage"] = "client_transport"
+            else:
+                evidence["failure_stage"] = "client_evaluation"
+            return self._review(item, "jev_query_or_validation_failed", **evidence)
         if isinstance(verdict, dict):
             item.jev_request_state = verdict.get("request_state")
         score = verdict.get("score") if isinstance(verdict, dict) else None

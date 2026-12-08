@@ -64,6 +64,7 @@ class _ProcessState:
     generation: int | None
     observations: deque[_Observation] = field(default_factory=deque)
     paths: OrderedDict[str, float] = field(default_factory=OrderedDict)
+    outside_candidate: tuple[str, int, float] | None = None
     last_emitted_at: float | None = None
     suppressed_since_last_emit: int = 0
     observation_evictions: int = 0
@@ -80,10 +81,12 @@ class TriageIntake:
     """
 
     def __init__(self, config: TriageConfig | None = None, *,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 protected_prefix: str | None = None) -> None:
         self.config = config if config is not None else TriageConfig()
         if not isinstance(self.config, TriageConfig):
             raise TypeError("config must be TriageConfig")
+        self._protected_prefix = protected_prefix.casefold() if protected_prefix else None
         self._clock = clock
         self._last_time: float | None = None
         self._last_sequence: int | None = None
@@ -245,10 +248,19 @@ class TriageIntake:
             if len(state.paths) > self.config.max_paths_per_process:
                 state.paths.popitem(last=False)
 
-        if not high_entropy:
+        in_scope = bool(self._protected_prefix and path.casefold().startswith(self._protected_prefix)
+                        and len(raw_path) == len(path)
+                        and not any(part in (".", "..") for part in path.split(chr(92))))
+        prior = state.outside_candidate
+        reassess = bool(in_scope and prior and state.generation is not None
+                        and state.generation == supplied_generation
+                        and now - prior[2] < self.config.window_seconds
+                        and 0 <= event.filetime - prior[1] < self.config.window_seconds * 10_000_000)
+        if not high_entropy and not reassess:
             return records
-        self._counters["high_entropy_observations"] += 1
-        if state.last_emitted_at is not None and now - state.last_emitted_at < self.config.cooldown_seconds:
+        if high_entropy:
+            self._counters["high_entropy_observations"] += 1
+        if not reassess and state.last_emitted_at is not None and now - state.last_emitted_at < self.config.cooldown_seconds:
             state.suppressed_since_last_emit += 1
             self._counters["suppressed_candidates"] += 1
             return records
@@ -294,6 +306,14 @@ class TriageIntake:
             containment_confirmed=False, jev_requested=False, termination_requested=False,
             restore_requested=False, automatic_response=False,
             next_step="live_identity_and_containment_required_before_jev")
+        if reassess:
+            record.payload["reason_codes"].append("protected_file_activity_after_outside_candidate")
+            record.payload["evidence"]["prior_candidate_id"] = prior[0]
+            record.payload["evidence"]["prior_candidate_filetime"] = prior[1]
+        state.outside_candidate = (
+            (record.payload["candidate_id"], event.filetime, now)
+            if self._protected_prefix and identity_available and high_entropy and not in_scope else None
+        )
         state.last_emitted_at = now
         state.suppressed_since_last_emit = 0
         self._counters["candidates_emitted" if identity_available else "deferred_emitted"] += 1

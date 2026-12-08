@@ -58,6 +58,22 @@ class ServiceMigrationTests(unittest.TestCase):
         with closing(sqlite3.connect(self.private / "stores/observe.sqlite3")) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM history").fetchone()[0], 2)
 
+    def test_retries_transient_windows_handover_error(self):
+        import os
+        rename = os.rename
+        error = PermissionError("temporary sharing conflict")
+        error.winerror = 32
+        attempts = []
+        def delayed(source, target):
+            attempts.append(target)
+            if len(attempts) == 1:
+                raise error
+            return rename(source, target)
+        with patch("ransomguard.service_migration.os.rename", side_effect=delayed):
+            migrate(self.source, self.private)
+        self.assertEqual(attempts, [self.private / "stores"] * 2)
+        self.assertTrue((attempts[-1] / "import.json").is_file())
+
     def test_corrupt_or_changing_source_never_activates_any_store(self):
         import ransomguard.service_migration as migration
         original = migration.inventory(self.source)

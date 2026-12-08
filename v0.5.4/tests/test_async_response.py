@@ -48,6 +48,21 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(item['evidence']['operation_result'],'unknown_pre_operation')
         self.assertNotIn('verified_write_effects',item)
 
+    def test_outside_candidate_collects_outside_events_for_b_only(self):
+        outside = r'\Device\HarddiskVolume4\unprotected\example.txt'
+        self.window.invalidate('fixture_reset')
+        self.payload['evidence']['trigger_path'] = outside
+        self.window.begin(self.payload)
+        for observed in (event(4,3,path=outside,flags=8),
+                         event(3,4,pid=51,parent_pid=50,creator_pid=50,matched_rule_id=1001)):
+            self.registry.update(observed)
+            self.window.observe(observed,self.registry)
+        self.assertEqual(self.window.confirmed_a(), [])
+        self.now = 3
+        candidate, = self.window.due()
+        self.assertIn(outside,candidate['evidence']['sample_source_paths'])
+        self.assertEqual(candidate['counts']['write_attempts'],2)
+
     def test_pid_reuse_invalidates_not_reassigns(self):
         e=event(1,3,process_create_time=1003)
         self.registry.update(e)

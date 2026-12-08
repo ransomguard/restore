@@ -18,7 +18,7 @@ from typing import Any
 from .protocol import (DEVICE_PATH, GET_EVENT, GET_STATUS, MAGIC, MAX_EVENT_SIZE,
                        REGISTER_ENGINE, TERMINATE_PROCESS, UNREGISTER_ENGINE, VERSION,
                        SET_INTERNAL_STORAGE, GET_INTAKE_STATUS, GET_EVENT_BATCH,
-                       GET_QUEUE_STATS, EVENT_BATCH_BYTES, split_event_batch)
+                       GET_QUEUE_STATS, VERIFY_LIVE_IDENTITY, EVENT_BATCH_BYTES, split_event_batch)
 
 DWORD = C.c_uint32
 BOOL = C.c_int32
@@ -177,6 +177,10 @@ class WindowsDriverReader:
                 return [] if raw is None else split_event_batch(raw)
         raw = self.read(timeout_ms)
         return [] if raw is None else [raw]
+
+    def verify_live_identity(self, process) -> bool:
+        request = struct.pack("<IIIIQ", MAGIC, VERSION, process.pid, 0, process.create_time)
+        return self._ioctl(VERIFY_LIVE_IDENTITY, request, len(request), 5000) == request
 
     def status(self) -> dict[str, int]:
         raw = self._ioctl(GET_STATUS, b"", 72, 5000)

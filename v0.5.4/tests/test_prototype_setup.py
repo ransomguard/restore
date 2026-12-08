@@ -32,7 +32,7 @@ class PrototypeSetupTests(unittest.TestCase):
             self.assertTrue(d.ready_to_close());self.assertFalse(d.active)
     def test_health_never_opens_database_and_preserves_totals(self):
         with tempfile.TemporaryDirectory() as t:
-            b=Path(t);save_json(b/'observer-ready.json',dict(observed_at=90,worker_state='running',pid=99,counter_totals={'events_dropped':103110}))
+            b=Path(t);save_json(b/'observer-ready.json',dict(observed_at=90,worker_state='running',driver_registered=True,pid=99,counter_totals={'events_dropped':103110}))
             with patch('sqlite3.connect',side_effect=AssertionError('No DB in a health query')):
                 r=report(b,now=100)
             self.assertTrue(r['collector_ready']);self.assertEqual(r['counters']['events_dropped'],103110)

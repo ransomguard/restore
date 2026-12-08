@@ -204,7 +204,7 @@ def _observe(args: argparse.Namespace, *, shared_reader=None, reload_requested=N
     from .correlation_identity import RecoverableProcessRegistry
     registry = RecoverableProcessRegistry()
     config = _load_config(args.config) if args.config else {}
-    triage = TriageIntake(TriageConfig(**config.get("triage", {})))
+    prefix = None
     count = 0
     raw_events_read = 0
     progress = getattr(args, '_resident_info', None)
@@ -243,6 +243,7 @@ def _observe(args: argparse.Namespace, *, shared_reader=None, reload_requested=N
     prefetch = getattr(args, "prefetch_events", 0)
     if prefetch and live_any and not async_live:
         raise ValueError("Buffered intake is restricted to passive observation")
+    triage = TriageIntake(TriageConfig(**config.get("triage", {})))
     from .buffered_reader import BufferedReader
     from .retention import RawRetention
     @contextmanager
@@ -530,9 +531,9 @@ def _observe(args: argparse.Namespace, *, shared_reader=None, reload_requested=N
                             raw_path = evidence.get("trigger_path", "")
                             create_time = payload.get("correlated_process_create_time")
                             if (not isinstance(raw_path, str) or
-                                    not raw_path.casefold().startswith(prefix.casefold()) or
+                                    not raw_path or
                                     type(create_time) is not int or create_time <= 0):
-                                outbox.append("live_candidate_outside_approved_scope", {
+                                outbox.append("live_candidate_missing_path_or_identity", {
                                     "execution_mode": "observation", "candidate_id": payload.get("candidate_id"),
                                     "pid": event.pid, "scope": prefix, "no_live_response": True})
                                 continue

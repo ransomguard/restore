@@ -16,7 +16,10 @@ from .incidents import ProcessInstance
 
 
 class ProcessIdentityError(RuntimeError):
-    pass
+    def __init__(self, message, *, stage=None, winerror=None):
+        super().__init__(message)
+        self.stage = stage
+        self.winerror = winerror
 
 
 DWORD = C.c_uint32
@@ -53,7 +56,7 @@ class WindowsProcessSession:
         # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, not PROCESS_TERMINATE.
         self.handle = self.k.OpenProcess(0x100000 | 0x1000 | (0x800 if suspend_access else 0), False, process.pid)
         if not self.handle:
-            raise ProcessIdentityError("Cannot open live process handle to verify identity")
+            raise ProcessIdentityError("Cannot open live process handle to verify identity", stage="OpenProcess", winerror=C.get_last_error())
         try:
             created = _Filetime()
             exited = _Filetime()
@@ -61,9 +64,9 @@ class WindowsProcessSession:
             user = _Filetime()
             if not self.k.GetProcessTimes(self.handle, C.byref(created), C.byref(exited),
                                           C.byref(kernel), C.byref(user)):
-                raise ProcessIdentityError("Cannot query live process creation time")
+                raise ProcessIdentityError("Cannot query live process creation time", stage="GetProcessTimes", winerror=C.get_last_error())
             if _filetime_number(created) != process.create_time:
-                raise ProcessIdentityError("Live process PID belongs to a different generation")
+                raise ProcessIdentityError("Live process PID belongs to a different generation", stage="creation_time_compare")
         except BaseException:
             self.close()
             raise
@@ -85,7 +88,7 @@ class WindowsProcessSession:
             raise ProcessIdentityError("Process identity handle is closed")
         result = self.k.WaitForSingleObject(self.handle, 0)
         if result not in (0, 258):
-            raise ProcessIdentityError("Cannot determine process exit state")
+            raise ProcessIdentityError("Cannot determine process exit state", stage="WaitForSingleObject", winerror=C.get_last_error() if result == 0xFFFFFFFF else None)
         return result == 0
 
     def wait_exit(self, timeout_ms: int = 5000) -> bool:

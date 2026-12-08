@@ -54,7 +54,7 @@ class EvidenceWindow:
             if event.pid != pid or event.event_type not in (4, 5):
                 continue
             path = event.fields.get('path', '')
-            if not isinstance(path, str) or not path.casefold().startswith(self.prefix):
+            if not isinstance(path, str) or not path:
                 continue
             if registry.generation_for_event(event) != generation:
                 continue
@@ -92,6 +92,8 @@ class EvidenceWindow:
         results = []
         for key, (_, item) in list(self.pending.items()):
             evidence = item['evidence']
+            if not evidence.get('trigger_path', '').casefold().startswith(self.prefix):
+                continue
             if not evidence.get('trigger_flags', 0) & 8:
                 continue
             for raw in item['corroborating_kernel_events']:

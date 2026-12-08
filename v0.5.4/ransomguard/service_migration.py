@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 import shutil
 import sqlite3
 import stat
+import time
 import uuid
 
 
@@ -204,7 +205,16 @@ def migrate(source, private_root):
             json.dump(manifest, receipt, sort_keys=True)
             receipt.flush()
             os.fsync(receipt.fileno())
-        os.rename(output, target)
+        # Windows can briefly deny a directory rename just after its SQLite files close.
+        # Keep the handover atomic and surface persistent permission failures.
+        for attempt in range(6):
+            try:
+                os.rename(output, target)
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32) or target.exists() or attempt == 5:
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
     return manifest
 
 
